@@ -2050,3 +2050,155 @@ DROP ROLE IF EXISTS role_professor;
 \du
 ```
 *Resultado esperado:* O schema `dcl_lab` e as *roles* `joao`, `maria`, `role_coordenador` e `role_professor` não aparecem mais.
+
+# Laboratório Prático: `CREATE VIEW` para Exposição Segura de Colunas no PostgreSQL (`psql`)
+
+Este roteiro mostra como usar `CREATE VIEW` no terminal `psql` do contêiner Docker do PostgreSQL para expor apenas colunas não sensíveis de uma tabela (ocultando atributos como `cpf`, `salario` ou dados pessoais) e controlar o acesso do usuário por meio da *view*, sem dar leitura direta à tabela base.
+
+---
+
+## 1. Acesso ao `psql` e Preparação do Ambiente
+
+Conecte-se ao PostgreSQL rodando no Docker como superusuário (`postgres`) e crie o schema `view_segura_lab`, a tabela com dados sensíveis e o usuário de teste:
+
+```bash
+docker compose exec postgres psql -U postgres -d estudos_db
+```
+
+```sql
+CREATE SCHEMA IF NOT EXISTS view_segura_lab;
+SET search_path TO view_segura_lab, public;
+
+DROP VIEW IF EXISTS vw_professores_publico;
+DROP TABLE IF EXISTS professor;
+DROP ROLE IF EXISTS usuario_consulta;
+
+CREATE TABLE professor (
+    id_professor INT PRIMARY KEY,
+    cpf VARCHAR(14) NOT NULL,
+    nome VARCHAR(100) NOT NULL,
+    departamento VARCHAR(60) NOT NULL,
+    salario NUMERIC(10, 2) NOT NULL,
+    email_institucional VARCHAR(120) NOT NULL
+);
+
+INSERT INTO professor (id_professor, cpf, nome, departamento, salario, email_institucional) VALUES
+    (1, '111.111.111-11', 'Ana Paula',  'Matemática', 9500.00, 'ana.paula@instituicao.edu.br'),
+    (2, '222.222.222-22', 'Bruno Lima', 'Computação', 8800.00, 'bruno.lima@instituicao.edu.br'),
+    (3, '333.333.333-33', 'Carla Dias', 'História',   7900.00, 'carla.dias@instituicao.edu.br');
+
+CREATE ROLE usuario_consulta LOGIN PASSWORD 'senha_consulta';
+```
+
+**Verificação manual da carga:**
+```sql
+\dt view_segura_lab.*
+SELECT id_professor, nome, departamento FROM professor ORDER BY id_professor;
+```
+*Resultado esperado:* A tabela `professor` existe no schema `view_segura_lab` e contém `3` registros.
+
+---
+
+## 2. Criar a `VIEW` Expondo Apenas Colunas Seguras
+
+Crie a view `vw_professores_publico` projetando somente `id_professor`, `nome`, `departamento` e `email_institucional` — omitindo `cpf` e `salario` (e, se desejar, filtrando registros ativos com `WHERE`):
+
+```sql
+CREATE VIEW view_segura_lab.vw_professores_publico AS
+SELECT
+    id_professor,
+    nome,
+    departamento,
+    email_institucional
+FROM view_segura_lab.professor
+ORDER BY id_professor;
+```
+
+**Verificação manual da view:**
+```sql
+\dv view_segura_lab.*
+\d view_segura_lab.vw_professores_publico
+SELECT * FROM view_segura_lab.vw_professores_publico;
+```
+*Comprovação manual:* `\dv` lista `vw_professores_publico` como `view`, e `\d` mostra apenas as 4 colunas projetadas — `cpf` e `salario` não fazem parte da definição da view.
+
+---
+
+## 3. Conceder Acesso Apenas à `VIEW` (Sem Acesso Direto à Tabela Base)
+
+Conceda `USAGE` no schema e `SELECT` **apenas** na view `vw_professores_publico` para `usuario_consulta`:
+
+```sql
+GRANT USAGE ON SCHEMA view_segura_lab TO usuario_consulta;
+GRANT SELECT ON view_segura_lab.vw_professores_publico TO usuario_consulta;
+```
+
+**Verificação manual alternando para `usuario_consulta`:**
+```sql
+\c estudos_db usuario_consulta
+SET search_path TO view_segura_lab;
+
+-- 1. Consulta na view funciona e exibe apenas colunas seguras
+SELECT * FROM vw_professores_publico;
+
+-- 2. Tentativa de ler a tabela base diretamente falha (sem SELECT na tabela)
+SELECT * FROM professor;
+
+-- 3. Tentativa de acessar coluna sensível (salario) falha
+SELECT nome, salario FROM vw_professores_publico;
+```
+*Comprovação manual:*
+* O `SELECT * FROM vw_professores_publico` retorna os dados permitidos.
+* O `SELECT * FROM professor` retorna `ERROR: permission denied for table professor`.
+* O `SELECT nome, salario FROM vw_professores_publico` retorna `ERROR: column "salario" does not exist`.
+
+Volte para o usuário `postgres` antes de prosseguir:
+```sql
+\c estudos_db postgres
+SET search_path TO view_segura_lab;
+```
+
+---
+
+## 4. Atualizar e Remover a `VIEW` (`CREATE OR REPLACE VIEW` / `DROP VIEW`)
+
+Se precisar adicionar ou remover colunas da view posteriormente, use `CREATE OR REPLACE VIEW` (lembrando que, para alterar a ordem ou remover colunas existentes sem recriar, `DROP VIEW` seguido de `CREATE VIEW` é mais direto):
+
+```sql
+-- Exemplo: recriar a view removendo também o e-mail e mantendo apenas nome e departamento
+DROP VIEW view_segura_lab.vw_professores_publico;
+
+CREATE VIEW view_segura_lab.vw_professores_publico AS
+SELECT
+    id_professor,
+    nome,
+    departamento
+FROM view_segura_lab.professor
+ORDER BY nome;
+
+-- Reaplica o privilégio de leitura na view recriada
+GRANT SELECT ON view_segura_lab.vw_professores_publico TO usuario_consulta;
+```
+
+**Verificação manual:**
+```sql
+\d view_segura_lab.vw_professores_publico
+```
+*Resultado esperado:* A view exibe somente `id_professor`, `nome` e `departamento`.
+
+---
+
+## 5. Limpeza Final do Ambiente de Teste
+
+```sql
+\c estudos_db postgres
+DROP SCHEMA IF EXISTS view_segura_lab CASCADE;
+DROP ROLE IF EXISTS usuario_consulta;
+```
+
+**Verificação final:**
+```sql
+\dn
+\du
+```
+*Resultado esperado:* O schema `view_segura_lab` e o usuário `usuario_consulta` não constam mais no banco.
