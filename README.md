@@ -241,6 +241,508 @@ docker compose down -v
 
 ```
 
+# Sequência de Estudos
+
+A sequência mais prática e didática para aprender esses subconjuntos do SQL é: DQL → DML → DDL → TCL → DCL (ou DDL → DML → DQL se você quiser criar sua própria base antes de consultar, mas começar consultando dados prontos costuma acelerar o entendimento inicial).
+
+
+1. DQL (*Data Query Language*) — Consultas
+
+- Comandos: `SELECT` (com `WHERE`, `JOIN`, `GROUP BY`, `ORDER BY`).
+- Por que começar aqui: É o que você mais usará no dia a dia (em sistemas, relatórios e análise de dados) e dá feedback imediato sem risco de estragar dados.
+
+2. DML (*Data Manipulation Language*) — Manipulação de dados
+
+- Comandos: `INSERT`, `UPDATE`, `DELETE`.
+- Por que vem em seguida: Após saber ler os dados, você aprende a inserir novos registros, atualizar informações e apagar linhas.
+
+3. DDL (Data Definition Language) — Estrutura do banco
+
+- Comandos: `CREATE`, `ALTER`, `DROP`, `TRUNCATE` (e restrições como `PRIMARY KEY`, `FOREIGN KEY`).
+- Por que vem depois: Com a lógica de dados clara, você cria e modela bancos, tabelas, colunas e relacionamentos.
+
+4. TCL (*Transaction Control Language*) — Controle de transações
+
+- Comandos: `BEGIN/START TRANSACTION`, `COMMIT`, `ROLLBACK`, `SAVEPOINT`.
+- Por que vem agora: Essencial para entender atomicidade e segurança em operações críticas (como `UPDATE` e `DELETE`), permitindo desfazer erros (`ROLLBACK`) ou confirmar alterações (`COMMIT`).
+
+5. DCL (*Data Control Language*) — Controle de acesso
+
+- Comandos: `GRANT`, `REVOKE`, `DENY`.
+- Por que fica por último: É mais voltado para administração de banco de dados (DBA) e segurança de usuários/perfis em ambientes multiusuário ou de produção.
+
+# Laboratório Prático Exaustivo: Consulta a Dados (DQL) no PostgreSQL
+
+Este guia prático permite exercitar e comprovar manualmente no terminal (`psql`) do contêiner Docker do PostgreSQL todos os conceitos de **DQL (`SELECT`)** abordados no estudo teórico.
+
+---
+
+## 1. Uso de Ferramentas Visuais (Referência Rápida)
+
+O foco deste laboratório é a execução e conferência manual no terminal `psql` do Docker, mas você também pode reproduzir e inspecionar as consultas em ferramentas visuais como **DBeaver**, **pgAdmin** ou extensões de banco no **VS Code**:
+
+* **Conexão:** Conecte-se ao PostgreSQL rodando no Docker (`localhost`, porta `5432` ou a configurada no seu `.env`, usuário, senha e banco de estudos).
+* **Replicação de consultas:** Abra um novo *SQL Editor* / *Query Tool*, cole os blocos de `SELECT` deste roteiro e execute (`Ctrl + Enter` no DBeaver ou `F5` no pgAdmin) para comparar o plano/resultado visual com a saída tabular do `psql`.
+* **Inspeção de estrutura:** Use o navegador de objetos (*Schemas > Tables / Views*) para conferir nomes de colunas, tipos de dados e constraints antes de montar junções ou filtros.
+
+---
+
+## 2. Preparação do Ambiente no Terminal (`psql` via Docker)
+
+### 2.1. Entrar no terminal `psql` do contêiner PostgreSQL
+
+```bash
+# Substitua <servico_postgres>, <usuario> e <banco> conforme seu docker-compose.yml
+docker compose exec postgres psql -U postgres -d estudos_db
+```
+
+### 2.2. Comandos úteis do `psql` durante os testes
+
+| Comando `psql` | Finalidade durante o laboratório |
+| :--- | :--- |
+| `\dt dql_lab.*` | Lista as tabelas criadas no schema `dql_lab` |
+| `\d dql_lab.professor` | Mostra colunas, tipos e restrições da tabela `professor` |
+| `\pset pager off` | Desativa a paginação automática para saídas longas no terminal |
+| `\timing` | Mostra o tempo de execução de cada consulta SQL |
+| `\q` | Encerra a sessão do `psql` |
+
+---
+
+## 3. Carga de Dados de Teste (DDL + DML para o Laboratório)
+
+Execute o script abaixo no `psql` para criar o schema `dql_lab` e popular as tabelas `professor`, `auxiliar` e `venda` com cenários reais: valores `NULL`, duplicidades, empates de idade, departamentos sem auxiliares, auxiliares sem professores e vendas por mês/vendedor.
+
+```sql
+CREATE SCHEMA IF NOT EXISTS dql_lab;
+SET search_path TO dql_lab, public;
+
+DROP TABLE IF EXISTS venda;
+DROP TABLE IF EXISTS auxiliar;
+DROP TABLE IF EXISTS professor;
+
+CREATE TABLE professor (
+    cpf VARCHAR(14) PRIMARY KEY,
+    nome VARCHAR(100) NOT NULL,
+    departamento VARCHAR(60),
+    idade INT,
+    salario NUMERIC(10, 2)
+);
+
+CREATE TABLE auxiliar (
+    id INT PRIMARY KEY,
+    nome VARCHAR(100) NOT NULL,
+    departamento VARCHAR(60),
+    turno VARCHAR(20)
+);
+
+CREATE TABLE venda (
+    id INT PRIMARY KEY,
+    mes VARCHAR(20) NOT NULL,
+    vendedor VARCHAR(80) NOT NULL,
+    valor_venda NUMERIC(10, 2) NOT NULL
+);
+
+INSERT INTO professor (cpf, nome, departamento, idade, salario) VALUES
+    ('111.111.111-11', 'Ana Paula', 'Matemática', 42, 8500.00),
+    ('222.222.222-22', 'Alex Souza', 'Matemática', 29, 6200.00),
+    ('333.333.333-33', 'Bruno Lima', 'História', 51, 9100.00),
+    ('444.444.444-44', 'Carla Dias', 'Computação', 35, 7800.00),
+    ('555.555.555-55', 'Diego Reis', 'Matemática', 51, 8900.00),
+    ('666.666.666-66', 'Elena Rocha', NULL, 27, 5400.00),
+    ('777.777.777-77', 'Fábio Melo', 'Física', NULL, 7000.00);
+
+INSERT INTO auxiliar (id, nome, departamento, turno) VALUES
+    (1, 'Lucas Alves', 'Matemática', 'Manhã'),
+    (2, 'Marina Costa', 'Matemática', 'Tarde'),
+    (3, 'Pedro Nunes', 'Computação', 'Noite'),
+    (4, 'Sofia Pires', 'Letras', 'Manhã'),
+    (5, 'Tiago Vaz', NULL, 'Tarde');
+
+INSERT INTO venda (id, mes, vendedor, valor_venda) VALUES
+    (1, 'Janeiro', 'Ana Paula', 1200.00),
+    (2, 'Janeiro', 'Ana Paula', 1800.00),
+    (3, 'Janeiro', 'Bruno Lima', 900.00),
+    (4, 'Fevereiro', 'Ana Paula', 2500.00),
+    (5, 'Fevereiro', 'Bruno Lima', 1500.00),
+    (6, 'Fevereiro', 'Bruno Lima', 2100.00);
+```
+
+**Verificação da carga inicial:**
+
+```sql
+SELECT 'professor' AS tabela, COUNT(*) AS total_linhas FROM professor
+UNION ALL
+SELECT 'auxiliar', COUNT(*) FROM auxiliar
+UNION ALL
+SELECT 'venda', COUNT(*) FROM venda;
+```
+*Comprovação manual:* Deve retornar `professor = 7`, `auxiliar = 5` e `venda = 6`.
+
+---
+
+## 4. Ordem Lógica de Execução de uma Consulta SQL
+
+Antes de testar cada cláusula, lembre-se de como o SGBD avalia logicamente um `SELECT`:
+
+1. **`FROM` / `JOIN`** — Define as tabelas de origem e executa junções/produtos cartesianos.
+2. **`WHERE`** — Filtra linhas individuais antes de agrupar (`NULL` ou `FALSE` são descartados; apenas `TRUE` passa).
+3. **`GROUP BY` + Funções de Agregação** — Agrupa os registros e calcula `COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, etc.
+4. **`HAVING`** — Filtra os grupos já agregados.
+5. **`SELECT` / `DISTINCT`** — Projeta colunas/expressões, aplica aliases e remove duplicatas se houver `DISTINCT`.
+6. **`ORDER BY`** — Ordena o resultado final.
+7. **`LIMIT` / `OFFSET` / `FETCH`** — Restringe a quantidade de linhas retornadas.
+
+---
+
+## 5. Passo a Passo Prático e Verificações Manuais
+
+### Etapa 1: Projeção (`SELECT`), Curinga (`*`) e Operadores de Comparação
+
+```sql
+-- 1.1. Todas as colunas e todas as linhas
+SELECT * FROM professor;
+
+-- 1.2. Projeção de colunas específicas com filtro de igualdade
+SELECT cpf, nome FROM professor WHERE departamento = 'Matemática';
+
+-- 1.3. Operadores de comparação sobre idade (<, >, <=, >=, =, <>)
+SELECT cpf, nome, idade FROM professor WHERE idade < 35;
+SELECT cpf, nome, idade FROM professor WHERE idade > 35;
+SELECT cpf, nome, idade FROM professor WHERE idade <= 35;
+SELECT cpf, nome, idade FROM professor WHERE idade >= 35;
+SELECT cpf, nome, idade FROM professor WHERE idade = 51;
+SELECT cpf, nome, idade FROM professor WHERE idade <> 51;
+```
+
+**Verificação manual:**
+* Confira na consulta `idade = 51` que retornam **dois** professores (`Bruno Lima` e `Diego Reis`).
+* Confira na consulta `idade <> 51` que `Fábio Melo` (`idade` igual a `NULL`) **não** aparece, pois `NULL <> 51` resulta em `UNKNOWN`.
+
+---
+
+### Etapa 2: Multiconjuntos (`Bags`), `DISTINCT` e `UNION` vs. `UNION ALL`
+
+```sql
+-- 2.1. Comportamento de multiconjunto (bag): repetição de valores de departamento
+SELECT departamento FROM professor;
+
+-- 2.2. Eliminando duplicatas com DISTINCT
+SELECT DISTINCT departamento FROM professor;
+
+-- 2.3. Contagem total vs. contagem de valores distintos
+SELECT
+    COUNT(*) AS total_linhas,
+    COUNT(departamento) AS departamentos_nao_nulos,
+    COUNT(DISTINCT departamento) AS departamentos_distintos_nao_nulos
+FROM professor;
+
+-- 2.4. UNION / UNION DISTINCT (remove duplicatas entre conjuntos)
+SELECT departamento FROM professor WHERE departamento IS NOT NULL
+UNION
+SELECT departamento FROM auxiliar WHERE departamento IS NOT NULL;
+
+-- 2.5. UNION ALL (mantém todas as linhas, incluindo duplicatas — mais rápido)
+SELECT departamento FROM professor WHERE departamento IS NOT NULL
+UNION ALL
+SELECT departamento FROM auxiliar WHERE departamento IS NOT NULL;
+```
+
+**Verificação manual:**
+* Compare a quantidade de linhas de `UNION` vs. `UNION ALL`: `UNION ALL` retorna mais linhas porque preserva repetições dentro de cada consulta e entre as duas tabelas.
+
+---
+
+### Etapa 3: Lógica de 3 Valores (`TRUE`, `FALSE`, `UNKNOWN`) e `NULL`
+
+```sql
+-- 3.1. Armadilha clássica: comparar com = NULL não retorna linhas (resultado é UNKNOWN)
+SELECT cpf, nome, departamento FROM professor WHERE departamento = NULL;
+
+-- 3.2. Forma correta de buscar ausências de valor: IS NULL e IS NOT NULL
+SELECT cpf, nome, departamento FROM professor WHERE departamento IS NULL;
+SELECT cpf, nome, departamento FROM professor WHERE departamento IS NOT NULL;
+
+-- 3.3. Comparação segura de nulidade com IS NOT DISTINCT FROM (PostgreSQL / SQL padrão)
+SELECT cpf, nome, departamento
+FROM professor
+WHERE departamento IS NOT DISTINCT FROM NULL;
+
+-- 3.4. Armadilha do NOT IN quando a lista contém NULL
+-- Em SQL, x NOT IN (a, NULL) equivale a (x <> a) AND (x <> NULL) -> nunca resulta em TRUE!
+SELECT nome, departamento
+FROM professor
+WHERE departamento NOT IN ('Matemática', NULL);
+
+-- 3.5. Forma segura com NOT IN filtrando NULL explicitamente
+SELECT nome, departamento
+FROM professor
+WHERE departamento IS NOT NULL
+  AND departamento NOT IN ('Matemática', 'História');
+```
+
+**Verificação manual:**
+* Na consulta `3.1` (`WHERE departamento = NULL`), o resultado vem vazio (0 linhas).
+* Na consulta `3.2` (`WHERE departamento IS NULL`), retorna `Elena Rocha`.
+* Na consulta `3.4` (`NOT IN ('Matemática', NULL)`), o resultado vem vazio mesmo existindo professores em `História` e `Computação` — comprove isso comparando com a consulta `3.5`.
+
+---
+
+### Etapa 4: Predicados Compostos (`AND`, `OR`), `BETWEEN` e `LIKE` / `ILIKE`
+
+```sql
+-- 4.1. Conectivos AND e OR
+SELECT nome, departamento, idade
+FROM professor
+WHERE departamento = 'Matemática' AND idade >= 40;
+
+SELECT nome, departamento, idade
+FROM professor
+WHERE departamento = 'História' OR departamento = 'Computação';
+
+-- 4.2. Precedência: AND é avaliado antes de OR (use parênteses para deixar explícito)
+SELECT nome, departamento, idade
+FROM professor
+WHERE departamento = 'Matemática' AND (idade < 35 OR idade >= 50);
+
+-- 4.3. BETWEEN (limites inclusivos para números, datas e textos)
+SELECT nome, idade
+FROM professor
+WHERE idade BETWEEN 30 AND 50;
+
+SELECT nome
+FROM professor
+WHERE nome BETWEEN 'A' AND 'D';
+
+-- 4.4. LIKE (% = zero ou mais caracteres; _ = exatamente um caractere)
+SELECT nome FROM professor WHERE nome LIKE 'A%';       -- começa com A
+SELECT nome FROM professor WHERE nome LIKE '%a';       -- termina com a
+SELECT nome FROM professor WHERE nome LIKE '%i%';      -- contém 'i' em qualquer posição
+SELECT nome FROM professor WHERE nome LIKE '___';      -- exatamente 3 caracteres (ex.: 'Ana')
+SELECT nome FROM professor WHERE nome NOT LIKE 'A%';   -- não começa com A
+
+-- 4.5. ILIKE no PostgreSQL (busca textual ignorando maiúsculas/minúsculas)
+SELECT nome FROM professor WHERE nome ILIKE 'ana%';
+```
+
+**Verificação manual:**
+* Confira em `idade BETWEEN 30 AND 50` que os limites `30` e `50` são inclusivos (`35` entra; `29` e `51` não entram).
+* Confira que `nome LIKE '___'` retorna apenas `Ana Paula`? Não: `nome LIKE '___'` testa a string inteira `'Ana Paula'` (9 caracteres), então não retorna `'Ana Paula'` — comprove o resultado vazio para strings com mais de 3 caracteres.
+
+---
+
+### Etapa 5: Múltiplas Tabelas no `FROM`, Ambiguidade, `ALIAS` e `CROSS JOIN`
+
+```sql
+-- 5.1. Produto cartesiano explícito com CROSS JOIN (7 professores x 5 auxiliares = 35 linhas)
+SELECT COUNT(*) AS total_combinacoes
+FROM professor
+CROSS JOIN auxiliar;
+
+-- 5.2. Qualificação de colunas e aliases (AS) para evitar ambiguidade de nomes ('nome', 'departamento')
+SELECT
+    p.nome AS nome_professor,
+    p.departamento AS dept_professor,
+    a.nome AS nome_auxiliar,
+    a.departamento AS dept_auxiliar
+FROM professor AS p
+CROSS JOIN auxiliar AS a;
+
+-- 5.3. Junção implícita (WHERE) equivalente a INNER JOIN (pares no mesmo departamento)
+SELECT
+    p.nome AS nome_professor,
+    a.nome AS nome_auxiliar,
+    p.departamento
+FROM professor AS p
+CROSS JOIN auxiliar AS a
+WHERE p.departamento = a.departamento;
+```
+
+**Verificação manual:**
+* A consulta `5.1` deve retornar `35` combinações (`7 * 5`).
+* A consulta `5.3` deve retornar apenas os pares onde `p.departamento` e `a.departamento` coincidem (e não são `NULL`), como `Ana Paula` / `Alex Souza` / `Diego Reis` com `Lucas Alves` / `Marina Costa` em `Matemática`, e `Carla Dias` com `Pedro Nunes` em `Computação`.
+
+---
+
+### Etapa 6: Ordenação (`ORDER BY`) e Limitação/Paginação (`LIMIT`, `OFFSET`, `FETCH`)
+
+```sql
+-- 6.1. Ordenação padrão (ASC implícito) e explícita (DESC)
+SELECT nome, idade FROM professor ORDER BY nome;
+SELECT nome, idade FROM professor ORDER BY nome ASC;
+SELECT nome, idade FROM professor ORDER BY nome DESC;
+
+-- 6.2. Ordenação composta (múltiplas colunas e desempate)
+-- Atenção: DESC se aplica apenas à coluna imediatamente anterior
+SELECT nome, departamento, idade
+FROM professor
+ORDER BY departamento ASC, idade DESC;
+
+-- 6.3. Ordenação posicional (2 = segunda coluna do SELECT, 1 = primeira coluna do SELECT)
+SELECT nome, departamento
+FROM professor
+ORDER BY 2 ASC, 1 ASC;
+
+-- 6.4. Top 3 mais velhos (com LIMIT e DESC)
+SELECT nome, idade, departamento
+FROM professor
+WHERE idade IS NOT NULL
+ORDER BY idade DESC, nome ASC
+LIMIT 3;
+
+-- 6.5. Paginação no PostgreSQL: pular os 2 primeiros e pegar os 3 seguintes
+SELECT nome, departamento
+FROM professor
+ORDER BY nome ASC
+LIMIT 3 OFFSET 2;
+
+-- 6.6. Sintaxe padrão ANSI SQL (também suportada no PostgreSQL)
+SELECT nome, departamento
+FROM professor
+ORDER BY nome ASC
+FETCH FIRST 3 ROWS ONLY;
+```
+
+**Verificação manual:**
+* Compare `LIMIT 3 OFFSET 2` com a listagem completa ordenada por `nome ASC`: você verá que as linhas 1 e 2 foram ignoradas e as linhas 3, 4 e 5 foram exibidas.
+
+---
+
+### Etapa 7: Tipos de `JOIN` (`INNER`, `NATURAL`, `LEFT`, `RIGHT`, `FULL`)
+
+```sql
+-- 7.1. INNER JOIN: apenas linhas com correspondência em ambas as tabelas
+SELECT
+    p.nome AS professor,
+    a.nome AS auxiliar,
+    p.departamento
+FROM professor p
+INNER JOIN auxiliar a
+    ON p.departamento = a.departamento;
+
+-- 7.2. NATURAL JOIN: cruza automaticamente colunas com mesmo nome ('departamento')
+-- Cuidado: em tabelas reais, se houver outras colunas com mesmo nome, o resultado muda silenciosamente
+SELECT *
+FROM professor
+NATURAL JOIN auxiliar;
+
+-- 7.3. LEFT JOIN: mantém TODOS os professores (mesmo sem auxiliar ou com departamento NULL)
+SELECT
+    p.nome AS professor,
+    p.departamento AS dept_prof,
+    a.nome AS auxiliar,
+    a.turno
+FROM professor p
+LEFT JOIN auxiliar a
+    ON p.departamento = a.departamento
+ORDER BY p.nome;
+
+-- 7.4. RIGHT JOIN: mantém TODOS os auxiliares (mesmo sem professor ou com departamento NULL)
+SELECT
+    p.nome AS professor,
+    a.nome AS auxiliar,
+    a.departamento AS dept_aux
+FROM professor p
+RIGHT JOIN auxiliar a
+    ON p.departamento = a.departamento
+ORDER BY a.nome;
+
+-- 7.5. FULL JOIN: mantém todos os professores E todos os auxiliares, com ou sem correspondência
+SELECT
+    p.nome AS professor,
+    p.departamento AS dept_prof,
+    a.nome AS auxiliar,
+    a.departamento AS dept_aux
+FROM professor p
+FULL JOIN auxiliar a
+    ON p.departamento = a.departamento
+ORDER BY p.nome, a.nome;
+```
+
+**Verificação manual:**
+* No `LEFT JOIN` (`7.3`), `Bruno Lima` (História), `Elena Rocha` (NULL) e `Fábio Melo` (Física) aparecem com `auxiliar = NULL`.
+* No `RIGHT JOIN` (`7.4`), `Sofia Pires` (Letras) e `Tiago Vaz` (NULL) aparecem com `professor = NULL`.
+* No `FULL JOIN` (`7.5`), todos esses casos aparecem na mesma consulta.
+
+---
+
+### Etapa 8: Funções de Agregação, `GROUP BY` e `HAVING`
+
+```sql
+-- 8.1. Agregações escalares sobre toda a tabela professor
+SELECT
+    COUNT(*) AS total_professores,
+    COUNT(idade) AS com_idade_preenchida,
+    MIN(idade) AS menor_idade,
+    MAX(idade) AS maior_idade,
+    ROUND(AVG(idade), 2) AS media_idade,
+    SUM(salario) AS folha_salarial_total,
+    ROUND(STDDEV(salario), 2) AS desvio_padrao_salario
+FROM professor;
+
+-- 8.2. Erro intencional: coluna não agregada ('nome') sem GROUP BY
+-- Descomente a linha abaixo para comprovar o erro no PostgreSQL:
+-- SELECT nome, MAX(idade) FROM professor;
+
+-- 8.3. Como consultar o(s) professor(es) com maior idade (com tratamento de empate)
+SELECT nome, idade
+FROM professor
+WHERE idade = (SELECT MAX(idade) FROM professor);
+
+-- 8.4. GROUP BY em uma coluna: quantidade e média de idade por departamento
+SELECT
+    departamento,
+    COUNT(*) AS qtd_professores,
+    ROUND(AVG(idade), 2) AS media_idade
+FROM professor
+GROUP BY departamento
+ORDER BY departamento;
+
+-- 8.5. GROUP BY em múltiplas colunas (tabela venda: mês + vendedor)
+SELECT
+    mes,
+    vendedor,
+    COUNT(*) AS qtd_vendas,
+    SUM(valor_venda) AS total_vendido,
+    ROUND(AVG(valor_venda), 2) AS ticket_medio
+FROM venda
+GROUP BY mes, vendedor
+ORDER BY mes, vendedor;
+
+-- 8.6. WHERE vs. HAVING:
+-- WHERE filtra linhas antes de agrupar; HAVING filtra grupos após agregar
+SELECT
+    departamento,
+    COUNT(*) AS qtd_professores,
+    MAX(idade) AS maior_idade
+FROM professor
+WHERE salario >= 6000.00
+GROUP BY departamento
+HAVING MAX(idade) < 50
+ORDER BY departamento;
+```
+
+**Verificação manual:**
+* Na consulta `8.3`, confira que tanto `Bruno Lima` quanto `Diego Reis` aparecem por ambos terem `idade = 51`.
+* Na consulta `8.5`, confira que `Ana Paula` em `Janeiro` soma `1200.00 + 1800.00 = 3000.00` em `2` vendas.
+* Na consulta `8.6`, confira que o filtro `WHERE salario >= 6000.00` elimina salários menores antes do agrupamento, e `HAVING MAX(idade) < 50` mantém apenas grupos cuja maior idade seja estritamente menor que `50`.
+
+---
+
+## 6. Limpeza do Ambiente de Teste
+
+Ao concluir a prática e anotar suas verificações, remova o schema e as tabelas criadas para o laboratório:
+
+```sql
+DROP SCHEMA dql_lab CASCADE;
+```
+
+**Verificação final:**
+
+```sql
+\dn
+```
+*Comprovação manual:* O schema `dql_lab` não consta mais na listagem de schemas do banco.
+
 # Laboratório Prático: DDL e Integridade no PostgreSQL
 
 Este roteiro valida na prática os conceitos de **Data Definition Language (DDL)** e **Integridade Referencial** utilizando o terminal interativo `psql` dentro do contêiner Docker do PostgreSQL.
