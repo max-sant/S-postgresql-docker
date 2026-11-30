@@ -995,6 +995,290 @@ DROP SCHEMA dql_avancado CASCADE;
 ```
 *Resultado esperado:* `dql_avancado` não aparece mais na lista de schemas.
 
+# Laboratório Prático: Manipulação de Dados (DML) e Tratamento de `NULL` no PostgreSQL (`psql`)
+
+Este roteiro prático permite executar e comprovar manualmente no terminal `psql` do contêiner Docker do PostgreSQL os comandos de **DML** (`INSERT`, `UPDATE`, `DELETE`), o uso de `CASE` e transações (`BEGIN`, `COMMIT`, `ROLLBACK`), a comparação com `TRUNCATE` e `DROP`, e as funções de tratamento de nulos (`COALESCE` e `NULLIF`).
+
+---
+
+## 1. Acesso ao `psql` e Preparação do Ambiente
+
+Conecte-se ao PostgreSQL rodando no Docker e execute o script abaixo para criar o schema `dml_lab` e as tabelas de prática:
+
+```bash
+docker compose exec postgres psql -U postgres -d estudos_db
+```
+
+```sql
+CREATE SCHEMA IF NOT EXISTS dml_lab;
+SET search_path TO dml_lab, public;
+
+DROP TABLE IF EXISTS pedidos;
+DROP TABLE IF EXISTS clientes_backup;
+DROP TABLE IF EXISTS clientes;
+DROP TABLE IF EXISTS produtos;
+DROP TABLE IF EXISTS logs_temporarios;
+
+CREATE TABLE clientes (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    nome VARCHAR(100) NOT NULL,
+    cidade VARCHAR(80),
+    celular VARCHAR(30),
+    telefone_comercial VARCHAR(30),
+    telefone_residencial VARCHAR(30),
+    ativo BOOLEAN NOT NULL DEFAULT TRUE
+);
+
+CREATE TABLE clientes_backup (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    nome VARCHAR(100) NOT NULL,
+    cidade VARCHAR(80)
+);
+
+CREATE TABLE produtos (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    nome VARCHAR(100) NOT NULL,
+    categoria VARCHAR(50) NOT NULL,
+    preco NUMERIC(10, 2) NOT NULL,
+    estoque INT NOT NULL DEFAULT 0
+);
+
+CREATE TABLE pedidos (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    cliente_id BIGINT REFERENCES clientes(id),
+    status VARCHAR(20) NOT NULL DEFAULT 'pendente',
+    data_pedido DATE NOT NULL DEFAULT CURRENT_DATE,
+    total_vendas NUMERIC(10, 2) NOT NULL,
+    quantidade_itens INT NOT NULL,
+    taxa_entrega NUMERIC(10, 2)
+);
+
+CREATE TABLE logs_temporarios (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    mensagem VARCHAR(150) NOT NULL,
+    criado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+```
+
+**Verificação manual da estrutura criada:**
+```sql
+\dt dml_lab.*
+```
+*Resultado esperado:* As 5 tabelas (`clientes`, `clientes_backup`, `produtos`, `pedidos`, `logs_temporarios`) aparecem listadas no schema `dml_lab`.
+
+---
+
+## 2. Inserção de Dados (`INSERT INTO ... VALUES` e `INSERT INTO ... SELECT`)
+
+### 2.1. Inserção explícita, múltipla e com valores `DEFAULT` / `NULL`
+
+```sql
+-- 1. Inserção de uma linha informando colunas explicitamente
+INSERT INTO clientes (nome, cidade, celular, ativo)
+VALUES ('Ana Paula', 'Petrolina', '87999990001', TRUE);
+
+-- 2. Inserção de várias linhas de uma vez (omissão de colunas usa DEFAULT ou NULL)
+INSERT INTO clientes (nome, cidade, telefone_comercial, ativo)
+VALUES
+    ('Bruno Lima', 'Recife', '8133330002', TRUE),
+    ('Carla Dias', NULL, NULL, FALSE),
+    ('Diego Reis', 'Salvador', '7134440004', TRUE);
+
+-- 3. Inserção copiando registros filtrados de outra consulta (INSERT INTO ... SELECT)
+INSERT INTO clientes_backup (nome, cidade)
+SELECT nome, cidade
+FROM clientes
+WHERE ativo = TRUE;
+
+-- 4. Carga inicial em produtos e pedidos para os testes seguintes
+INSERT INTO produtos (nome, categoria, preco, estoque)
+VALUES
+    ('Manga Palmer', 'Frutas', 8.00, 100),
+    ('Uva Thompson', 'Frutas', 12.50, 50),
+    ('Caderno SQL', 'Livros', 45.00, 20);
+
+INSERT INTO pedidos (cliente_id, status, data_pedido, total_vendas, quantidade_itens, taxa_entrega)
+VALUES
+    (1, 'cancelado', '2024-05-10', 100.00, 2, 10.00),
+    (2, 'pago',      '2026-11-15', 300.00, 3, NULL),
+    (3, 'cancelado', '2026-11-20', 150.00, 0, 15.00);
+
+INSERT INTO logs_temporarios (mensagem)
+VALUES ('Log inicial 1'), ('Log inicial 2'), ('Log inicial 3');
+```
+
+**Verificação manual após `INSERT`:**
+```sql
+SELECT id, nome, cidade, celular, telefone_comercial, ativo FROM clientes ORDER BY id;
+SELECT id, nome, cidade FROM clientes_backup ORDER BY id;
+```
+*Comprovação manual:*
+* `Ana Paula` recebe `ativo = TRUE` (padrão) e `NULL` nas colunas de telefone não informadas.
+* `Carla Dias` recebe `ativo = FALSE` e `cidade = NULL`.
+* `clientes_backup` contém apenas os 3 clientes ativos (`Ana Paula`, `Bruno Lima`, `Diego Reis`).
+
+---
+
+## 3. Atualização de Dados (`UPDATE`, `CASE` e Transações)
+
+Regra prática antes de atualizar: rode um `SELECT` com o mesmo filtro `WHERE` e use `BEGIN` / `ROLLBACK` ou `COMMIT` no PostgreSQL para comprovar o efeito antes de confirmar.
+
+### 3.1. Atualização simples, por lista (`IN`) e com expressão matemática
+
+```sql
+-- 1. Atualizar registro específico pelo ID
+UPDATE clientes
+SET cidade = 'Juazeiro', telefone_residencial = '7436110001'
+WHERE id = 1;
+
+-- 2. Reajuste de 10% no preço de produtos da categoria 'Frutas'
+UPDATE produtos
+SET preco = preco * 1.10
+WHERE categoria = 'Frutas';
+
+-- 3. Atualizar múltiplos pedidos com IN
+UPDATE pedidos
+SET status = 'processando'
+WHERE id IN (2, 3);
+```
+
+**Verificação manual:**
+```sql
+SELECT id, nome, cidade, telefone_residencial FROM clientes WHERE id = 1;
+SELECT id, nome, categoria, preco FROM produtos ORDER BY id;
+SELECT id, status FROM pedidos ORDER BY id;
+```
+*Comprovação manual:* `Manga Palmer` passa de `8.00` para `8.80` (`8.00 * 1.10`) e `Uva Thompson` passa de `12.50` para `13.75`.
+
+### 3.2. Atualização condicional com `CASE` e teste com `ROLLBACK` / `COMMIT`
+
+```sql
+BEGIN;
+
+UPDATE produtos
+SET estoque = CASE
+    WHEN estoque >= 80 THEN estoque + 20
+    WHEN estoque >= 40 THEN estoque + 10
+    ELSE estoque + 5
+END;
+
+-- Conferir antes de confirmar
+SELECT id, nome, estoque FROM produtos ORDER BY id;
+
+-- Para desfazer este teste, use ROLLBACK; para manter, use COMMIT:
+ROLLBACK;
+
+-- Conferir que o ROLLBACK restaurou os estoques originais
+SELECT id, nome, estoque FROM produtos ORDER BY id;
+```
+
+*Comprovação manual:* Durante a transação, os estoques aumentam conforme as faixas do `CASE`; após `ROLLBACK`, voltam a `100`, `50` e `20`.
+
+---
+
+## 4. Remoção de Dados (`DELETE` vs. `TRUNCATE` vs. `DROP`)
+
+### 4.1. Exclusão seletiva com `DELETE FROM ... WHERE` e reversão com `ROLLBACK`
+
+```sql
+-- 1. Conferir primeiro quais linhas seriam apagadas
+SELECT id, cliente_id, status, data_pedido
+FROM pedidos
+WHERE status = 'cancelado' AND data_pedido < '2025-01-01';
+
+-- 2. Testar DELETE dentro de transação
+BEGIN;
+
+DELETE FROM pedidos
+WHERE status = 'cancelado' AND data_pedido < '2025-01-01';
+
+-- Conferir que o pedido id = 1 sumiu dentro da transação
+SELECT id, status, data_pedido FROM pedidos ORDER BY id;
+
+-- Reverter para comprovar que DELETE participa de transação
+ROLLBACK;
+
+-- Conferir que o pedido id = 1 retornou
+SELECT id, status, data_pedido FROM pedidos ORDER BY id;
+```
+
+### 4.2. Diferença prática: `DELETE` vs. `TRUNCATE` vs. `DROP`
+
+```sql
+-- 1. DELETE sem WHERE apaga todas as linhas, mas NÃO reinicia a sequência IDENTITY
+DELETE FROM logs_temporarios;
+INSERT INTO logs_temporarios (mensagem) VALUES ('Após DELETE');
+SELECT * FROM logs_temporarios;
+
+-- 2. TRUNCATE TABLE RESTART IDENTITY esvazia e reinicia o contador de identidade
+TRUNCATE TABLE logs_temporarios RESTART IDENTITY;
+INSERT INTO logs_temporarios (mensagem) VALUES ('Após TRUNCATE');
+SELECT * FROM logs_temporarios;
+
+-- 3. DROP TABLE remove a tabela inteira do schema
+DROP TABLE logs_temporarios;
+```
+
+**Verificação manual:**
+```sql
+SELECT * FROM logs_temporarios;
+```
+*Resultado esperado:* O PostgreSQL retorna erro `relation "logs_temporarios" does not exist`, comprovando que `DROP TABLE` removeu a estrutura e não apenas os dados.
+
+---
+
+## 5. Tratamento de `NULL` com `COALESCE` e `NULLIF`
+
+### 5.1. `COALESCE(val_1, val_2, ...)` — Primeiro valor não nulo e fallback em cascata
+
+```sql
+SELECT
+    id,
+    nome,
+    COALESCE(celular, telefone_comercial, telefone_residencial, 'Sem contato') AS telefone_principal,
+    COALESCE(cidade, 'Não informada') AS cidade_tratada
+FROM clientes
+ORDER BY id;
+```
+
+**Verificação manual:**
+* `Ana Paula` tem `celular` preenchido -> usa `87999990001`.
+* `Bruno Lima` não tem `celular` (`NULL`), mas tem `telefone_comercial` -> usa `8133330002`.
+* `Carla Dias` não tem telefones nem cidade -> exibe `'Sem contato'` e `'Não informada'`.
+
+### 5.2. `NULLIF(expr1, expr2)` — Evitar divisão por zero e padronizar valores
+
+```sql
+SELECT
+    id,
+    total_vendas,
+    quantidade_itens,
+    -- Sem NULLIF, quantidade_itens = 0 causaria erro: division by zero
+    ROUND(total_vendas / NULLIF(quantidade_itens, 0), 2) AS ticket_medio_seguro,
+    -- Somando taxa_entrega nula como 0 usando COALESCE
+    total_vendas + COALESCE(taxa_entrega, 0.00) AS total_com_frete
+FROM pedidos
+ORDER BY id;
+```
+
+**Verificação manual:**
+* No pedido `id = 3` (`quantidade_itens = 0`), `NULLIF(0, 0)` retorna `NULL`, evitando erro de divisão por zero e retornando `ticket_medio_seguro = NULL` em vez de quebrar a consulta.
+* No pedido `id = 2` (`taxa_entrega = NULL`), `COALESCE(taxa_entrega, 0.00)` soma `300.00 + 0.00 = 300.00`.
+
+---
+
+## 6. Limpeza Final do Ambiente
+
+```sql
+DROP SCHEMA dml_lab CASCADE;
+```
+
+**Verificação final:**
+```sql
+\dn
+```
+*Resultado esperado:* `dml_lab` não consta mais na lista de schemas.
+
 # Laboratório Prático: DDL e Integridade no PostgreSQL
 
 Este roteiro valida na prática os conceitos de **Data Definition Language (DDL)** e **Integridade Referencial** utilizando o terminal interativo `psql` dentro do contêiner Docker do PostgreSQL.
@@ -1269,3 +1553,500 @@ DROP SCHEMA vendas;
 \dD vendas.*
 ```
 *Resultado esperado:* Nenhuma tabela, domínio ou schema de teste permanece no banco, comprovando o ciclo completo de criação, validação, alteração e remoção.
+
+# Laboratório Prático: Gerenciamento de Transações (TCL) no PostgreSQL (`psql`)
+
+Este roteiro permite exercitar e comprovar manualmente no terminal `psql` do contêiner Docker do PostgreSQL o controle transacional (**TCL**): atomicidade com `BEGIN` e `COMMIT`, reversão total com `ROLLBACK`, reversão parcial com `SAVEPOINT` / `ROLLBACK TO` e configuração com `SET TRANSACTION`.
+
+---
+
+## 1. Uso de Ferramentas Visuais (Referência Rápida)
+
+O foco deste laboratório é a execução e conferência manual no terminal `psql` do Docker, mas você também pode acompanhar ou replicar os comandos em clientes gráficos como **DBeaver**, **pgAdmin** ou extensões de banco no **VS Code**:
+
+* **Modo de transação na ferramenta visual:** Por padrão, muitos clientes gráficos operam com *auto-commit* ativo (cada instrução executada avulsamente confirma na hora). Para testar `BEGIN`, `SAVEPOINT` e `ROLLBACK` na ferramenta visual, execute um bloco SQL completo ou desative o *auto-commit* da conexão/editor.
+* **Conferência visual:** Após rodar `COMMIT` ou `ROLLBACK`, execute um `SELECT` na aba de resultados e atualize a árvore de objetos (*Refresh*) para comparar o estado persistido no banco.
+
+---
+
+## 2. Acesso ao `psql` e Preparação do Ambiente
+
+Acesse o terminal interativo do PostgreSQL no Docker e crie o schema `tcl_lab` com as tabelas de teste:
+
+```bash
+docker compose exec postgres psql -U postgres -d estudos_db
+```
+
+```sql
+CREATE SCHEMA IF NOT EXISTS tcl_lab;
+SET search_path TO tcl_lab, public;
+
+DROP TABLE IF EXISTS itens_pedido;
+DROP TABLE IF EXISTS pedidos;
+DROP TABLE IF EXISTS contas;
+DROP TABLE IF EXISTS funcionario;
+DROP TABLE IF EXISTS professor;
+
+CREATE TABLE professor (
+    cpf VARCHAR(14) PRIMARY KEY,
+    nome VARCHAR(100) NOT NULL
+);
+
+CREATE TABLE funcionario (
+    cpf VARCHAR(14) PRIMARY KEY,
+    nome VARCHAR(100) NOT NULL
+);
+
+CREATE TABLE contas (
+    id INT PRIMARY KEY,
+    titular VARCHAR(100) NOT NULL,
+    saldo NUMERIC(10, 2) NOT NULL CHECK (saldo >= 0),
+    data_atualizacao TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE pedidos (
+    id INT PRIMARY KEY,
+    status VARCHAR(20) NOT NULL,
+    data_criacao DATE NOT NULL DEFAULT CURRENT_DATE
+);
+
+CREATE TABLE itens_pedido (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    pedido_id INT NOT NULL REFERENCES pedidos(id),
+    produto_id INT NOT NULL,
+    qtd INT NOT NULL CHECK (qtd > 0)
+);
+
+INSERT INTO contas (id, titular, saldo) VALUES
+    (1, 'Conta Origem', 500.00),
+    (2, 'Conta Destino', 200.00);
+```
+
+**Verificação manual da carga inicial:**
+```sql
+SELECT id, titular, saldo FROM contas ORDER BY id;
+```
+*Resultado esperado:* `Conta Origem` com `500.00` e `Conta Destino` com `200.00`.
+
+---
+
+## 3. Passo a Passo Prático e Verificações Manuais
+
+### Etapa 1: Atomicidade com `BEGIN` e `COMMIT` (Tudo ou Nada)
+
+Inserção simultânea em `professor` e `funcionario` confirmada de forma atômica com `COMMIT`.
+
+```sql
+BEGIN;
+
+INSERT INTO professor (cpf, nome) VALUES ('888.888.888-88', 'Ronaldo Nazário');
+INSERT INTO funcionario (cpf, nome) VALUES ('888.888.888-88', 'Ronaldo Nazário');
+
+COMMIT;
+```
+
+**Verificação manual após `COMMIT`:**
+```sql
+SELECT cpf, nome FROM professor WHERE cpf = '888.888.888-88';
+SELECT cpf, nome FROM funcionario WHERE cpf = '888.888.888-88';
+```
+*Comprovação manual:* Ambos os `SELECT` retornam a linha com `cpf = '888.888.888-88'` e `nome = 'Ronaldo Nazário'`.
+
+---
+
+### Etapa 2: Reversão Total com `ROLLBACK`
+
+Simulação de alteração/exclusão dentro de um bloco transacional seguida de `ROLLBACK` para comprovar que nada é gravado definitivamente.
+
+```sql
+BEGIN;
+
+DELETE FROM contas WHERE id = 2;
+
+-- Conferir dentro da transação aberta (visível apenas para esta sessão)
+SELECT id, titular, saldo FROM contas ORDER BY id;
+
+-- Desfazer a exclusão
+ROLLBACK;
+```
+
+**Verificação manual após `ROLLBACK`:**
+```sql
+SELECT id, titular, saldo FROM contas ORDER BY id;
+```
+*Comprovação manual:* Durante o bloco aberto, a conta `id = 2` não aparecia na consulta da sessão; após `ROLLBACK`, a conta `id = 2` (`Conta Destino`, saldo `200.00`) volta a constar normalmente.
+
+---
+
+### Etapa 3: Reversão Parcial com `SAVEPOINT` e `ROLLBACK TO`
+
+Criação de um `SAVEPOINT` após inserir o pedido `101`, seguida de uma operação inválida no item do pedido que é desfeita com `ROLLBACK TO` sem cancelar o pedido `101`.
+
+```sql
+BEGIN;
+
+-- 1. Insere o pedido principal
+INSERT INTO pedidos (id, status, data_criacao)
+VALUES (101, 'aberto', CURRENT_DATE);
+
+-- 2. Cria ponto intermediário antes de inserir os itens
+SAVEPOINT ponto_itens;
+
+-- 3. Insere um item válido e depois tenta inserir um item inválido (qtd <= 0 viola CHECK)
+INSERT INTO itens_pedido (pedido_id, produto_id, qtd) VALUES (101, 55, 2);
+INSERT INTO itens_pedido (pedido_id, produto_id, qtd) VALUES (101, 99, 0);
+```
+
+Nesse ponto, o PostgreSQL informa erro na segunda inserção (`new row for relation "itens_pedido" violates check constraint`). Recupere o estado do `SAVEPOINT` e confirme apenas o que permaneceu válido:
+
+```sql
+-- 4. Retorna ao ponto salvo (desfaz o que ocorreu após ponto_itens e limpa estado de erro)
+ROLLBACK TO SAVEPOINT ponto_itens;
+
+-- 5. Confirma a transação
+COMMIT;
+```
+
+**Verificação manual após `COMMIT`:**
+```sql
+SELECT id, status, data_criacao FROM pedidos WHERE id = 101;
+SELECT id, pedido_id, produto_id, qtd FROM itens_pedido WHERE pedido_id = 101;
+```
+*Comprovação manual:* O pedido `101` existe na tabela `pedidos`, enquanto a tabela `itens_pedido` não possui registros para `pedido_id = 101` (pois o item inválido abortou o trecho após o `SAVEPOINT` e o `ROLLBACK TO SAVEPOINT` descartou esse trecho mantendo o pedido).
+
+---
+
+### Etapa 4: Configuração com `SET TRANSACTION` (Modo e Isolamento)
+
+No PostgreSQL, `SET TRANSACTION` deve ser executado imediatamente após `BEGIN` (antes da primeira leitura/escrita da transação).
+
+```sql
+-- 4.1. Transação somente leitura (READ ONLY) com nível REPEATABLE READ
+BEGIN;
+SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;
+
+SELECT id, status, data_criacao FROM pedidos;
+
+-- Comprovação de bloqueio de escrita em transação READ ONLY:
+-- Se tentar rodar um INSERT/UPDATE aqui, o PostgreSQL retornará:
+-- ERROR: cannot execute INSERT in a read-only transaction
+
+COMMIT;
+
+-- 4.2. Transação de leitura e escrita explícita (READ WRITE) com atualização de saldo
+BEGIN;
+SET TRANSACTION ISOLATION LEVEL READ COMMITTED READ WRITE;
+
+UPDATE contas
+SET saldo = saldo - 100.00,
+    data_atualizacao = CURRENT_TIMESTAMP
+WHERE id = 1 AND saldo >= 100.00;
+
+UPDATE contas
+SET saldo = saldo + 100.00,
+    data_atualizacao = CURRENT_TIMESTAMP
+WHERE id = 2;
+
+COMMIT;
+```
+
+**Verificação manual após `4.2`:**
+```sql
+SELECT id, titular, saldo FROM contas ORDER BY id;
+```
+*Comprovação manual:* `Conta Origem` passa de `500.00` para `400.00` e `Conta Destino` passa de `200.00` para `300.00` de forma atômica.
+
+---
+
+## 4. Limpeza do Schema de Teste
+
+```sql
+DROP SCHEMA tcl_lab CASCADE;
+```
+
+**Verificação final:**
+```sql
+\dn
+```
+*Resultado esperado:* `tcl_lab` não consta mais na lista de schemas.
+
+# Laboratório Prático: Controle de Acesso e Dados (DCL) no PostgreSQL (`psql`)
+
+Este roteiro permite exercitar e comprovar manualmente no terminal `psql` do contêiner Docker do PostgreSQL os conceitos de **DCL** (`GRANT`, `REVOKE`, `USAGE`, `REFERENCES`, `ALL PRIVILEGES`, privilégios por coluna, `PUBLIC`, `WITH GRANT OPTION` e `ROLE`), com comprovação real alternando sessões de usuários no terminal.
+
+---
+
+## 1. Acesso via Ferramentas Visuais (Referência Rápida)
+
+Embora o foco deste laboratório seja a execução e comprovação manual no terminal `psql` do Docker, você também pode inspecionar e replicar as ações em ferramentas visuais como **DBeaver**, **pgAdmin** ou extensões de banco no **VS Code**:
+
+* **Inspeção de papéis e permissões:** Na árvore lateral (*Database Navigator*), expanda **Login/Group Roles** (no pgAdmin) ou a pasta de **Roles / Users** e as propriedades da tabela (**Permissions / Grants**) para visualizar visualmente os privilégios atribuídos.
+* **Teste com múltiplas conexões:** Abra uma conexão com o usuário administrador/proprietário e outra conexão com o usuário de teste para comprovar na prática o que é permitido ou bloqueado em cada sessão.
+
+---
+
+## 2. Acesso ao `psql` e Preparação do Ambiente
+
+Conecte-se ao PostgreSQL rodando no Docker como superusuário/administrador (`postgres`) e crie o schema `dcl_lab`, as tabelas de teste e os usuários/roles do laboratório:
+
+```bash
+docker compose exec postgres psql -U postgres -d estudos_db
+```
+
+```sql
+CREATE SCHEMA IF NOT EXISTS dcl_lab;
+SET search_path TO dcl_lab, public;
+
+DROP TABLE IF EXISTS disciplina;
+DROP TABLE IF EXISTS professor;
+DROP TABLE IF EXISTS funcionario;
+
+CREATE TABLE professor (
+    id_professor INT PRIMARY KEY,
+    cpf VARCHAR(14) NOT NULL,
+    nome VARCHAR(100) NOT NULL,
+    departamento VARCHAR(60) NOT NULL,
+    salario NUMERIC(10, 2) NOT NULL
+);
+
+CREATE TABLE funcionario (
+    id_funcionario INT PRIMARY KEY,
+    cpf VARCHAR(14) NOT NULL,
+    nome VARCHAR(100) NOT NULL,
+    cargo VARCHAR(60) NOT NULL
+);
+
+CREATE TABLE disciplina (
+    id_disciplina INT PRIMARY KEY,
+    nome VARCHAR(100) NOT NULL,
+    id_professor INT REFERENCES professor(id_professor)
+);
+
+INSERT INTO professor (id_professor, cpf, nome, departamento, salario) VALUES
+    (1, '111.111.111-11', 'Ana Paula', 'Matemática', 9500.00),
+    (2, '222.222.222-22', 'Bruno Lima', 'Computação', 8800.00);
+
+INSERT INTO funcionario (id_funcionario, cpf, nome, cargo) VALUES
+    (1, '111.111.111-11', 'Ana Paula', 'Docente'),
+    (2, '333.333.333-33', 'Carla Dias', 'Coordenadora');
+
+-- Recria usuários de laboratório caso já existam
+DROP ROLE IF EXISTS joao;
+DROP ROLE IF EXISTS maria;
+DROP ROLE IF EXISTS role_coordenador;
+DROP ROLE IF EXISTS role_professor;
+
+CREATE ROLE joao LOGIN PASSWORD 'senha_joao';
+CREATE ROLE maria LOGIN PASSWORD 'senha_maria';
+```
+
+**Comandos úteis do `psql` para inspecionar permissões:**
+
+| Comando `psql` | O que verifica na prática |
+| :--- | :--- |
+| `\du` | Lista *roles* e usuários existentes e seus atributos |
+| `\dp dcl_lab.*` | Exibe a tabela de privilégios (`Access privileges`) das tabelas no schema `dcl_lab` |
+| `\c estudos_db joao` | Troca a conexão ativa no `psql` para o usuário `joao` |
+| `\c estudos_db postgres` | Retorna a conexão ativa para o usuário `postgres` |
+
+---
+
+## 3. Passo a Passo Prático e Verificações Manuais
+
+### Etapa 1: Permissão de `USAGE` no Schema e `GRANT SELECT` em Tabela
+
+Como superusuário (`postgres`), libere o uso do schema `dcl_lab` e conceda apenas `SELECT` na tabela `professor` para `joao`:
+
+```sql
+GRANT USAGE ON SCHEMA dcl_lab TO joao;
+GRANT SELECT ON dcl_lab.professor TO joao;
+```
+
+**Verificação manual (trocando para o usuário `joao`):**
+```sql
+\c estudos_db joao
+SET search_path TO dcl_lab;
+
+-- Deve funcionar (leitura permitida)
+SELECT id_professor, nome, departamento FROM professor;
+
+-- Deve falhar com ERROR: permission denied for table professor
+INSERT INTO professor (id_professor, cpf, nome, departamento, salario)
+VALUES (99, '999.999.999-99', 'Teste', 'Física', 5000.00);
+```
+
+Volte para o usuário `postgres` antes de avançar:
+```sql
+\c estudos_db postgres
+SET search_path TO dcl_lab;
+```
+
+---
+
+### Etapa 2: `GRANT INSERT, UPDATE, DELETE` e `REVOKE`
+
+Como `postgres`, conceda permissões DML para `joao` na tabela `funcionario` e depois revogue `UPDATE` para comprovar o bloqueio seletivo:
+
+```sql
+GRANT INSERT, UPDATE, DELETE ON dcl_lab.funcionario TO joao;
+```
+
+**Verificação manual como `joao`:**
+```sql
+\c estudos_db joao
+SET search_path TO dcl_lab;
+
+-- Inserção e atualização permitidas
+INSERT INTO funcionario (id_funcionario, cpf, nome, cargo)
+VALUES (3, '444.444.444-44', 'Diego Reis', 'Analista');
+
+UPDATE funcionario SET cargo = 'Especialista' WHERE id_funcionario = 3;
+```
+
+Agora volte para `postgres`, revogue `UPDATE` de `joao` e teste novamente:
+```sql
+\c estudos_db postgres
+SET search_path TO dcl_lab;
+
+REVOKE UPDATE ON dcl_lab.funcionario FROM joao;
+
+\c estudos_db joao
+SET search_path TO dcl_lab;
+
+-- Deve falhar: ERROR: permission denied for table funcionario
+UPDATE funcionario SET cargo = 'Gestor' WHERE id_funcionario = 3;
+
+-- DELETE continua permitido pois foi concedido e não revogado
+DELETE FROM funcionario WHERE id_funcionario = 3;
+```
+
+Volte para `postgres`:
+```sql
+\c estudos_db postgres
+SET search_path TO dcl_lab;
+```
+
+---
+
+### Etapa 3: Privilégio `REFERENCES` (Chave Estrangeira)
+
+Para que `joao` crie uma tabela com `FOREIGN KEY` apontando para `dcl_lab.professor`, ele precisa de `CREATE` no schema (ou usar uma tabela em outro schema onde tenha permissão) e `REFERENCES` na tabela referenciada:
+
+```sql
+GRANT CREATE ON SCHEMA dcl_lab TO joao;
+GRANT REFERENCES (id_professor) ON dcl_lab.professor TO joao;
+```
+
+**Verificação manual como `joao`:**
+```sql
+\c estudos_db joao
+SET search_path TO dcl_lab;
+
+CREATE TABLE avaliacao_docente (
+    id_avaliacao INT PRIMARY KEY,
+    id_professor INT REFERENCES professor(id_professor),
+    nota NUMERIC(4, 2)
+);
+```
+
+*Comprovação manual:* A tabela `avaliacao_docente` é criada com sucesso referenciando `professor(id_professor)`, mesmo sem `joao` ter permissão de `INSERT` ou `DELETE` sobre `professor`.
+
+Volte para `postgres`:
+```sql
+\c estudos_db postgres
+SET search_path TO dcl_lab;
+```
+
+---
+
+### Etapa 4: Privilégios em Colunas Específicas e `WITH GRANT OPTION`
+
+Como `postgres`, conceda a `maria` leitura apenas nas colunas não sensíveis (`id_professor`, `nome`, `departamento`) de `professor` — omitindo `salario` e `cpf` — e conceda `SELECT` em `funcionario` com `WITH GRANT OPTION`:
+
+```sql
+GRANT USAGE ON SCHEMA dcl_lab TO maria;
+GRANT SELECT (id_professor, nome, departamento) ON dcl_lab.professor TO maria;
+
+GRANT SELECT ON dcl_lab.funcionario TO joao WITH GRANT OPTION;
+```
+
+**Verificação manual como `maria`:**
+```sql
+\c estudos_db maria
+SET search_path TO dcl_lab;
+
+-- Deve funcionar (colunas autorizadas)
+SELECT id_professor, nome, departamento FROM professor;
+
+-- Deve falhar (coluna salario não foi autorizada)
+SELECT nome, salario FROM professor;
+```
+
+**Verificação manual do `WITH GRANT OPTION` como `joao`:**
+```sql
+\c estudos_db joao
+SET search_path TO dcl_lab;
+
+-- Joao consegue repassar SELECT de funcionario para maria porque recebeu WITH GRANT OPTION
+GRANT SELECT ON dcl_lab.funcionario TO maria;
+```
+
+Volte para `postgres` e inspecione os privilégios registrados:
+```sql
+\c estudos_db postgres
+SET search_path TO dcl_lab;
+
+\dp dcl_lab.*
+```
+
+---
+
+### Etapa 5: Papéis (`CREATE ROLE`), Agrupamento e `REVOKE`
+
+Crie os papéis `role_coordenador` e `role_professor`, atribua privilégios aos papéis e associe os usuários:
+
+```sql
+CREATE ROLE role_coordenador;
+CREATE ROLE role_professor;
+
+GRANT USAGE ON SCHEMA dcl_lab TO role_coordenador, role_professor;
+GRANT SELECT, UPDATE ON dcl_lab.professor TO role_coordenador;
+GRANT SELECT ON dcl_lab.professor TO role_professor;
+
+GRANT role_coordenador TO maria;
+GRANT role_professor TO joao;
+```
+
+**Verificação manual de roles e privilégios:**
+```sql
+\du
+\dp dcl_lab.professor
+```
+
+Para remover um papel de um usuário e revogar permissões:
+```sql
+REVOKE role_professor FROM joao;
+REVOKE SELECT, UPDATE ON dcl_lab.professor FROM role_coordenador;
+```
+
+---
+
+## 4. Limpeza Final do Ambiente de Teste
+
+Volte para `postgres` (se necessário), remova o schema `dcl_lab` e remova os usuários/papéis criados:
+
+```sql
+\c estudos_db postgres
+DROP SCHEMA IF EXISTS dcl_lab CASCADE;
+DROP ROLE IF EXISTS joao;
+DROP ROLE IF EXISTS maria;
+DROP ROLE IF EXISTS role_coordenador;
+DROP ROLE IF EXISTS role_professor;
+```
+
+**Verificação final:**
+```sql
+\dn
+\du
+```
+*Resultado esperado:* O schema `dcl_lab` e as *roles* `joao`, `maria`, `role_coordenador` e `role_professor` não aparecem mais.
